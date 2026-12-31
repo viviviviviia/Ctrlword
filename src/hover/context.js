@@ -1,12 +1,14 @@
 // Reconstruct the local reading column before finding sentence boundaries.
 // OCR line IDs can merge adjacent PDF columns, so use word geometry instead.
 import { isBareHyphen, isLineBreakHyphen, normalizeOcrText } from './ocr-text.js';
+import { joinWrapped } from './lexicon.js';
 
-const COMPOUND_PREFIX = /^(?:anti|non|self|well|open|hidden|heavy|light|spin|color|colour|low|high|first|second|third)$/iu;
+const COMPOUND_PREFIX =
+    /^(?:anti|non|self|well|open|hidden|heavy|light|spin|color|colour|low|high|first|second|third)$/iu;
 const BOUNDARY = /[.!?]+["'”’»)\]｝」』）】]*(?=[\s\u3000]|\p{Lu}|$)/gu;
 const ABBREVIATION = /(?:\b(?:e\.g|i\.e|Dr|Mr|Mrs|Ms|Prof|Fig|Figs|Eq|Eqs|Ref|Refs|Sec|Secs|vs|al|No)|\b[A-Z])\.$/u;
 
-export function readingContext(words, selectedIndex) {
+export function readingContext(words, selectedIndex, { clause = false } = {}) {
     const entries = words
         .map((word, index) => ({ ...word, index, text: normalizeOcrText(word.text).trim() }))
         .filter((word) => word.text && word.rect?.width > 0 && word.rect?.height > 0);
@@ -16,7 +18,7 @@ export function readingContext(words, selectedIndex) {
     const rows = [];
     for (const word of entries.sort((a, b) => centre(a) - centre(b) || a.rect.x - b.rect.x)) {
         let row = rows.at(-1);
-        if (!row || Math.abs(row.y - centre(word)) > Math.max(2, height * 0.75)) {
+        if (!row || Math.abs(row.y - centre(word)) > Math.max(2, height * (clause ? 0.55 : 0.75))) {
             row = { y: centre(word), words: [] };
             rows.push(row);
         }
@@ -33,8 +35,8 @@ export function readingContext(words, selectedIndex) {
             const previous = fragment?.words.at(-1);
             // Permit the extra spacing used around short math tokens, but keep
             // normal prose gutters narrow enough to separate adjacent columns.
-            const mathGap = previous && [previous.text, word.text].some((text) =>
-                text.length <= 12 && /[\d=+−δψΓ]/u.test(text));
+            const mathGap =
+                previous && [previous.text, word.text].some((text) => text.length <= 12 && /[\d=+−δψΓ]/u.test(text));
             const maxGap = Math.max(12, height * (mathGap ? 2.5 : 1.5));
             if (!fragment || word.rect.x - fragment.right > maxGap) {
                 fragment = { left: word.rect.x, right: word.rect.x, words: [], y: row.y };
@@ -49,23 +51,47 @@ export function readingContext(words, selectedIndex) {
         // A real column gutter repeats down the page. A formula-sized hole in
         // one line does not. Infer the local column before filling such holes.
         const nearby = rows.filter((row) => Math.abs(row.y - centre(hit)) < height * 10 && row.words.length >= 3);
-        const gaps = nearby.map((row) => row.words.slice(1).map((word, index) => ({
-            left: row.words[index].rect.x + row.words[index].rect.width, right: word.rect.x,
-        })).filter((gap) => gap.right - gap.left > height * 1.5));
-        const gutters = gaps.flat().map((gap) => (gap.left + gap.right) / 2).filter((x) =>
-            gaps.filter((items) => items.some((gap) => gap.left < x && gap.right > x)).length >= Math.max(3, Math.ceil(nearby.length * 0.4)));
+        const gaps = nearby.map((row) =>
+            row.words
+                .slice(1)
+                .map((word, index) => ({
+                    left: row.words[index].rect.x + row.words[index].rect.width,
+                    right: word.rect.x,
+                }))
+                .filter((gap) => gap.right - gap.left > height * 1.1)
+        );
+        const gutters = gaps
+            .flat()
+            .map((gap) => (gap.left + gap.right) / 2)
+            .filter(
+                (x) =>
+                    gaps.filter((items) => items.some((gap) => gap.left < x && gap.right > x)).length >=
+                    Math.max(3, Math.ceil(nearby.length * 0.4))
+            );
         const x = hit.rect.x + hit.rect.width / 2;
         const left = Math.max(-Infinity, ...gutters.filter((value) => value < x));
         const right = Math.min(Infinity, ...gutters.filter((value) => value > x));
         if (Number.isFinite(left) || Number.isFinite(right)) {
             for (const row of rows) {
-                const column = row.words.filter((word) => word.rect.x >= left && word.rect.x + word.rect.width <= right);
-                row.fragments = column.length ? [{ left: column[0].rect.x,
-                    right: column.at(-1).rect.x + column.at(-1).rect.width, words: column, y: row.y }] : [];
+                const column = row.words.filter(
+                    (word) => word.rect.x >= left && word.rect.x + word.rect.width <= right
+                );
+                row.fragments = column.length
+                    ? [
+                          {
+                              left: column[0].rect.x,
+                              right: column.at(-1).rect.x + column.at(-1).rect.width,
+                              words: column,
+                              y: row.y,
+                          },
+                      ]
+                    : [];
             }
         }
     }
-    const rowIndex = rows.findIndex((row) => row.fragments.some((part) => part.words.some((word) => word.index === selectedIndex)));
+    const rowIndex = rows.findIndex((row) =>
+        row.fragments.some((part) => part.words.some((word) => word.index === selectedIndex))
+    );
     if (rowIndex < 0) return { context: '', selectedText: '' };
     const selected = rows[rowIndex].fragments.find((part) => part.words.some((word) => word.index === selectedIndex));
     const fragments = [selected];
@@ -74,10 +100,17 @@ export function readingContext(words, selectedIndex) {
         let bounds = { left: selected.left, right: selected.right };
         for (let index = rowIndex + direction; index >= 0 && index < rows.length; index += direction) {
             const row = rows[index];
-            if (Math.abs(row.y - previous.y) > height * 1.85) break;
+            if (Math.abs(row.y - previous.y) > (clause ? Math.min(height, hit.rect.height) * 1.55 : height * 1.85))
+                break;
             const candidates = row.fragments
-                .map((part) => ({ part, overlap: Math.min(bounds.right, part.right) - Math.max(bounds.left, part.left) }))
-                .filter(({ part, overlap }) => overlap > 0 && overlap >= Math.min(bounds.right - bounds.left, part.right - part.left) * 0.3)
+                .map((part) => ({
+                    part,
+                    overlap: Math.min(bounds.right, part.right) - Math.max(bounds.left, part.left),
+                }))
+                .filter(
+                    ({ part, overlap }) =>
+                        overlap > 0 && overlap >= Math.min(bounds.right - bounds.left, part.right - part.left) * 0.3
+                )
                 .sort((a, b) => b.overlap - a.overlap);
             const next = candidates[0]?.part;
             if (!next) continue;
@@ -94,8 +127,8 @@ export function readingContext(words, selectedIndex) {
     const tokens = [];
     for (const fragment of fragments) {
         const row = rows.find((row) => row.fragments.includes(fragment));
-        const columnWords = row.words.filter((word) =>
-            word.rect.x >= columnLeft - 2 && word.rect.x + word.rect.width <= columnRight + 2)
+        const columnWords = row.words
+            .filter((word) => word.rect.x >= columnLeft - 2 && word.rect.x + word.rect.width <= columnRight + 2)
             .sort((a, b) => a.rect.x - b.rect.x);
         columnWords.forEach((word, index) => {
             const previous = tokens.at(-1);
@@ -103,7 +136,20 @@ export function readingContext(words, selectedIndex) {
             // "firmed"). A hyphen alone at the end of a printed line still marks
             // the break, so append it to the prefix and let the join below run.
             if (isBareHyphen(word.text)) {
-                if (index === columnWords.length - 1 && previous && /\p{Script=Latin}$/u.test(previous.text)) {
+                const prior = columnWords[index - 1],
+                    next = columnWords[index + 1];
+                const tightCompound =
+                    prior &&
+                    next &&
+                    /\p{L}$/u.test(prior.text) &&
+                    /^\p{L}/u.test(next.text) &&
+                    word.rect.x - prior.rect.x - prior.rect.width <= height * 0.3 &&
+                    next.rect.x - word.rect.x - word.rect.width <= height * 0.3;
+                if (
+                    (index === columnWords.length - 1 || tightCompound) &&
+                    previous &&
+                    /\p{Script=Latin}$/u.test(previous.text)
+                ) {
                     previous.text += '-';
                     previous.indices.push(word.index);
                     return;
@@ -115,30 +161,59 @@ export function readingContext(words, selectedIndex) {
             const first = index === 0;
             const trimmed = first ? word.text.replace(/^[-‐‑\u00ad]{1,2}(?=\p{L})/u, '') : word.text;
             const previousText = previous?.text ?? '';
+            if (
+                !first &&
+                previous &&
+                /\p{L}[-‐‑]$/u.test(previousText) &&
+                /^\p{L}/u.test(trimmed) &&
+                word.rect.x - columnWords[index - 1].rect.x - columnWords[index - 1].rect.width <= height * 0.4
+            ) {
+                previous.text += trimmed;
+                previous.indices.push(word.index);
+                return;
+            }
             const head = isLineBreakHyphen(previousText) ? previousText.slice(0, -1) : previousText;
             const linePrefix = head.match(/(\p{Script=Latin}+)$/u)?.[1];
             const hyphenated = Boolean(previous && isLineBreakHyphen(previousText) && linePrefix);
             const wrapped = trimmed !== word.text;
             // Join only across printed lines; same-line compounds keep '-'.
-            const broken = Boolean(first && previous && (
-                (hyphenated && (/^\p{Ll}/u.test(trimmed) || /^\p{Lu}/u.test(linePrefix) || /^\p{Script=Latin}/u.test(trimmed))) ||
-                (wrapped && /\p{L}$/u.test(head))
-            ));
+            const broken = Boolean(
+                first &&
+                    previous &&
+                    ((hyphenated &&
+                        (/^\p{Ll}/u.test(trimmed) ||
+                            /^\p{Lu}/u.test(linePrefix) ||
+                            /^\p{Script=Latin}/u.test(trimmed))) ||
+                        (wrapped && /\p{L}$/u.test(head)))
+            );
             if (broken) {
                 // Retain clear compound prefixes/proper names (open-charm,
                 // Born-Oppenheimer, P-wave); arbitrary lexical ambiguity still
                 // cannot be resolved perfectly from OCR geometry alone.
-                const compound = !linePrefix || linePrefix.length === 1 || /^\p{Lu}/u.test(linePrefix) ||
-                    COMPOUND_PREFIX.test(linePrefix);
-                previous.text = head + (compound ? '-' : '') + trimmed;
+                previous.text = joinWrapped(head, trimmed);
                 previous.indices.push(word.index);
                 return;
             }
-            tokens.push({ text: trimmed, indices: [word.index], gap: index > 0 &&
-                word.rect.x - columnWords[index - 1].rect.x - columnWords[index - 1].rect.width > Math.max(12, height * 1.5) });
+            tokens.push({
+                text: trimmed,
+                indices: [word.index],
+                gap:
+                    index > 0 &&
+                    word.rect.x - columnWords[index - 1].rect.x - columnWords[index - 1].rect.width >
+                        Math.max(12, height * 1.5),
+            });
         });
     }
-    let text = '', selectedStart = 0, selectedEnd = 0, selectedText = '';
+    if (clause) {
+        const selectedIndices = new Set(selected.words.map((word) => word.index));
+        for (let i = tokens.length - 1; i >= 0; i--) {
+            if (!tokens[i].indices.some((index) => selectedIndices.has(index))) tokens.splice(i, 1);
+        }
+    }
+    let text = '',
+        selectedStart = 0,
+        selectedEnd = 0,
+        selectedText = '';
     const gaps = [];
     for (const token of tokens) {
         if (text && !/^[,.;:!?。！？)\]}]/u.test(token.text) && !/[(\[{]$/u.test(text)) text += ' ';
@@ -150,7 +225,8 @@ export function readingContext(words, selectedIndex) {
         }
         text += token.text;
     }
-    let start = 0, end = text.length;
+    let start = 0,
+        end = text.length;
     for (const match of text.matchAll(BOUNDARY)) {
         const boundary = match.index + match[0].length;
         const before = text[match.index - 1] ?? '';
@@ -160,7 +236,28 @@ export function readingContext(words, selectedIndex) {
         if (/\d/u.test(before) && !/[\s\u3000]/u.test(after)) continue;
         if (match[0][0] === '.' && match[0][1] !== '.' && ABBREVIATION.test(text.slice(0, match.index + 1))) continue;
         if (boundary <= selectedStart) start = boundary;
-        if (boundary >= selectedEnd) { end = boundary; break; }
+        if (boundary >= selectedEnd) {
+            end = boundary;
+            break;
+        }
+    }
+    if (clause) {
+        for (const match of text.matchAll(/[,;:，；：]/gu)) {
+            if (/\d/u.test(text[match.index - 1] || '') && /\d/u.test(text[match.index + 1] || '')) continue;
+            const boundary = match.index + 1;
+            if (boundary <= selectedStart && boundary > start) start = boundary;
+            if (boundary >= selectedEnd && boundary < end) {
+                end = boundary;
+                break;
+            }
+        }
+        // Bound punctuation-free fragments at spaces, never inside the target.
+        if (end - start > 300) {
+            const left = text.lastIndexOf(' ', Math.max(start, selectedStart - 110));
+            const right = text.indexOf(' ', Math.min(end, selectedEnd + 110));
+            start = Math.max(start, left < 0 ? start : left + 1);
+            end = Math.min(end, right < 0 ? end : right);
+        }
     }
     let context = text.slice(start, end).trim();
     if (context.length > 1200) {
@@ -169,12 +266,28 @@ export function readingContext(words, selectedIndex) {
     }
     const top = Math.min(...fragments.flatMap((part) => part.words.map((word) => word.rect.y)));
     const bottom = Math.max(...fragments.flatMap((part) => part.words.map((word) => word.rect.y + word.rect.height)));
-    return { context, selectedText, contextUncertain: gaps.some((position) => position >= start && position < end),
-        contextRect: { x: columnLeft, y: top, width: columnRight - columnLeft, height: bottom - top } };
+    return {
+        context,
+        surroundingContext: text.slice(Math.max(0, selectedStart - 500), selectedEnd + 800).trim(),
+        selectedText,
+        contextGaps:
+            context.length < 1200
+                ? gaps
+                      .filter((p) => p >= start && p < end)
+                      .map(
+                          (p) => p - start - (text.slice(start, end).length - text.slice(start, end).trimStart().length)
+                      )
+                : [],
+        contextIncomplete: start === 0 || (end === text.length && !/[.!?。！？]["'”’)]*$/u.test(context)),
+        contextUncertain: gaps.some((position) => position >= start && position < end),
+        contextRect: { x: columnLeft, y: top, width: columnRight - columnLeft, height: bottom - top },
+    };
 }
 
 export function sentenceContext(words, selectedIndex) {
     return readingContext(words, selectedIndex).context;
 }
 
-function centre(word) { return word.rect.y + word.rect.height / 2; }
+function centre(word) {
+    return word.rect.y + word.rect.height / 2;
+}

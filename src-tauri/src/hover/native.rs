@@ -30,6 +30,8 @@ use windows::{
     },
 };
 
+static ARTICLE_FRAMES: Lazy<Mutex<super::article::ArticleFrames>> =
+    Lazy::new(|| Mutex::new(Default::default()));
 static ID: AtomicU64 = AtomicU64::new(1);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -181,7 +183,10 @@ pub fn valid(id: u64) -> bool {
 }
 pub fn ready() {
     READY.store(true, Ordering::SeqCst);
-    log::info!("Ctrlword hover renderer ready after {}ms", STARTED_AT.elapsed().as_millis());
+    log::info!(
+        "Ctrlword hover renderer ready after {}ms",
+        STARTED_AT.elapsed().as_millis()
+    );
 }
 pub fn status() -> Value {
     json!({"supported":true,"ready":READY.load(Ordering::SeqCst),"probes":PROBES.load(Ordering::Relaxed),
@@ -218,6 +223,7 @@ pub fn finish_drag() {
 pub fn invalidate(app: &tauri::AppHandle) {
     ACTIVE.store(false, Ordering::SeqCst);
     ID.fetch_add(1, Ordering::SeqCst);
+    ARTICLE_FRAMES.lock().unwrap().clear();
     *TARGET.lock().unwrap() = None;
     *POPUP.lock().unwrap() = None;
     *POPUP_DRAG.lock().unwrap() = None;
@@ -647,7 +653,8 @@ pub fn start(app: tauri::AppHandle) {
                         let close = ACTIVE.load(Ordering::SeqCst)
                             && (over
                                 || same_target
-                                || ((tapped.x - old.x).abs() <= 3 && (tapped.y - old.y).abs() <= 3));
+                                || ((tapped.x - old.x).abs() <= 3
+                                    && (tapped.y - old.y).abs() <= 3));
                         invalidate_at(&app, "new tap");
                         left_at = None;
                         if !close {
@@ -943,7 +950,14 @@ pub fn popup_drag_end(app: tauri::AppHandle) {
     }
 }
 
-pub fn capture(app: tauri::AppHandle, id: u64, context: bool) -> Result<CaptureResult, String> {
+pub fn capture(
+    app: tauri::AppHandle,
+    id: u64,
+    context: bool,
+    extended: bool,
+    word_only: bool,
+    saved_context: bool,
+) -> Result<CaptureResult, String> {
     if !valid(id) {
         log::debug!("Ctrlword capture id={id} context={context} cancelled early");
         return Err("Cancelled".into());
@@ -954,15 +968,39 @@ pub fn capture(app: tauri::AppHandle, id: u64, context: bool) -> Result<CaptureR
     let s = settings();
     let screen = screenshots::Screen::from_point(p.x, p.y).map_err(|e| e.to_string())?;
     let display = screen.display_info;
-    let scale = display.scale_factor as f64;
-    let width = if context { s.width.max(1280) } else { s.width }.clamp(40, 1600);
+    // Physical capture coordinates need the actual target monitor DPI.
+    let scale = app
+        .get_window("hover")
+        .and_then(|window| window.available_monitors().ok())
+        .and_then(|monitors| {
+            monitors.into_iter().find(|monitor| {
+                let pos = monitor.position();
+                let size = monitor.size();
+                p.x >= pos.x
+                    && p.y >= pos.y
+                    && p.x < pos.x + size.width as i32
+                    && p.y < pos.y + size.height as i32
+            })
+        })
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(display.scale_factor as f64);
+    let width = if word_only {
+        s.width.max(240)
+    } else if context {
+        s.width.max(if extended { 1440 } else { 720 })
+    } else {
+        s.width
+    }
+    .clamp(40, 1600);
     // A bounded local viewport for long scientific sentences at high zoom.
-    let height = if context {
-        s.height.max(900)
+    let height = if word_only {
+        s.height.max(64)
+    } else if context {
+        s.height.max(if extended { 360 } else { 160 })
     } else {
         s.height.clamp(20, 600)
     };
-    let dx = if context {
+    let dx = if context || width > s.width {
         -(width as i32) / 2
     } else {
         s.offset_x.clamp(-1600, 1600)
@@ -984,19 +1022,107 @@ pub fn capture(app: tauri::AppHandle, id: u64, context: bool) -> Result<CaptureR
     );
     let w = desired_w.min((display.x + display.width as i32 - x) as u32);
     let h = desired_h.min((display.y + display.height as i32 - y) as u32);
-    let image = screen
-        .capture_area(x - display.x, y - display.y, w, h)
-        .map_err(|e| e.to_string())?;
-    let bytes = image
-        .to_png(screenshots::Compression::Fast)
-        .map_err(|e| e.to_string())?;
-    CAPTURES.fetch_add(1, Ordering::Relaxed);
+    let frame = if saved_context {
+        ARTICLE_FRAMES
+            .lock()
+            .map_err(|_| "Context unavailable")?
+            .get(id)
+            .ok_or("Original context unavailable")?
+    } else if word_only && context {
+        // Capture once BEFORE showing the popup. Derive the quick crop from
+        // these same pixels; deferred OCR can never read our overlay instead.
+        let cw = ((s.width.max(1440) as f64 * scale) as u32).min(display.width);
+        let ch = ((s.height.max(200) as f64 * scale) as u32).min(display.height);
+        let cx =
+            (p.x - cw as i32 / 2).clamp(display.x, display.x + display.width as i32 - cw as i32);
+        let cy =
+            (p.y - ch as i32 / 2).clamp(display.y, display.y + display.height as i32 - ch as i32);
+        let original = screen
+            .capture_area(cx - display.x, cy - display.y, cw, ch)
+            .map_err(|e| e.to_string())?;
+        let quick = super::article::crop(&original, (x - cx) as u32, (y - cy) as u32, w, h)?;
+        let original = super::article::ArticleFrame {
+            id,
+            point: p,
+            rect: Rect {
+                x: cx,
+                y: cy,
+                width: cw,
+                height: ch,
+            },
+            png: original
+                .to_png(screenshots::Compression::Fast)
+                .map_err(|e| e.to_string())?,
+        };
+        let mut frames = ARTICLE_FRAMES.lock().map_err(|_| "Context unavailable")?;
+        if valid(id) {
+            frames.save(original);
+        }
+        super::article::ArticleFrame {
+            id,
+            point: p,
+            rect: Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            png: quick
+                .to_png(screenshots::Compression::Fast)
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        let image = screen
+            .capture_area(x - display.x, y - display.y, w, h)
+            .map_err(|e| e.to_string())?;
+        super::article::ArticleFrame {
+            id,
+            point: p,
+            rect: Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            png: image
+                .to_png(screenshots::Compression::Fast)
+                .map_err(|e| e.to_string())?,
+        }
+    };
+    let super::article::ArticleFrame {
+        point: p,
+        rect:
+            Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+        png: bytes,
+        ..
+    } = frame;
+    if !saved_context {
+        CAPTURES.fetch_add(1, Ordering::Relaxed);
+    }
     let mut words = vec![];
     let mut system_error = None;
     let mut used_ocr_language = None;
     let image_ms = capture_at.elapsed().as_millis() as u64;
     let ocr_at = Instant::now();
-    if s.ocr_engine != "tesseract" {
+    let rapid_language = !matches!(
+        s.ocr_language.as_str(),
+        "ru-RU" | "ko-KR" | "ar-SA" | "hi-IN"
+    );
+    if (s.ocr_engine == "auto" || s.ocr_engine == "rapid") && rapid_language {
+        match super::rapid::recognize(&app, &bytes) {
+            Ok(result) => {
+                words = result;
+                used_ocr_language = Some("multilingual / PP-OCRv6".into());
+            }
+            Err(_) => system_error = Some("Local OCR unavailable; using Windows OCR".into()),
+        }
+    }
+    if s.ocr_engine != "tesseract" && words.is_empty() {
         let folder = app
             .path_resolver()
             .app_cache_dir()
@@ -1044,8 +1170,14 @@ pub fn capture(app: tauri::AppHandle, id: u64, context: bool) -> Result<CaptureR
     // Explicit, process-local developer opt-in; never save images or OCR text
     // during normal operation. This lets layout regressions use real word boxes.
     if let Ok(path) = std::env::var("CHD_OCR_DIAGNOSTICS") {
-        if let Ok(bytes) = serde_json::to_vec(&words) {
-            let _ = std::fs::write(path, bytes);
+        use std::io::Write;
+        let entry = json!({"id":id,"point":p,"captureRect":{"x":x,"y":y,"width":w,"height":h},"words":words,"ocrMs":ocr_at.elapsed().as_millis() as u64});
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{}", entry);
         }
     }
     {
@@ -1057,7 +1189,7 @@ pub fn capture(app: tauri::AppHandle, id: u64, context: bool) -> Result<CaptureR
         }
     }
     log::info!(
-        "Ctrlword timing: captureMs={} ocrMs={} lang={}",
+        "Ctrlword timing: captureMs={} ocrMs={} lang={} area={w}x{h}",
         image_ms,
         ocr_at.elapsed().as_millis(),
         used_ocr_language.as_deref().unwrap_or("-")
@@ -1082,7 +1214,8 @@ struct OcrJob {
     language: String,
     reply: std::sync::mpsc::Sender<Result<(Vec<OcrWord>, String), String>>,
 }
-static OCR_QUEUE: std::sync::Mutex<Option<std::sync::mpsc::Sender<OcrJob>>> = std::sync::Mutex::new(None);
+static OCR_QUEUE: std::sync::Mutex<Option<std::sync::mpsc::Sender<OcrJob>>> =
+    std::sync::Mutex::new(None);
 static OCR_UNAVAILABLE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 const OCR_HOLD_OFF: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -1113,7 +1246,10 @@ fn ocr_sender() -> std::sync::mpsc::Sender<OcrJob> {
     sender
 }
 
-fn recognize_file(path: &std::path::Path, language: &str) -> Result<(Vec<OcrWord>, String), String> {
+fn recognize_file(
+    path: &std::path::Path,
+    language: &str,
+) -> Result<(Vec<OcrWord>, String), String> {
     use windows::{
         Graphics::Imaging::BitmapDecoder,
         Media::Ocr::OcrEngine,
@@ -1177,8 +1313,7 @@ fn recognize_file(path: &std::path::Path, language: &str) -> Result<(Vec<OcrWord
                         // rewrites symbols as Han lookalikes (Y→丫, (→（, P−→尸),
                         // so it only has to not lose text: equal letter counts are
                         // expected and fewer artifacts is strictly better.
-                        alternate_counts.latin >= counts.latin
-                            && alternate_counts.han <= counts.han
+                        alternate_counts.latin >= counts.latin && alternate_counts.han <= counts.han
                     } else {
                         alternate_counts.han > counts.han
                     };
@@ -1219,6 +1354,7 @@ fn recognize_bitmap(
             output.push(OcrWord {
                 text: word.Text()?.to_string_lossy(),
                 line,
+                confidence: None,
                 rect: Rect {
                     x: rect.X as i32,
                     y: rect.Y as i32,
@@ -1237,7 +1373,8 @@ fn script_chars(words: &[OcrWord]) -> ScriptCounts {
         for character in word.text.chars() {
             if character.is_ascii_alphabetic() {
                 counts.latin += 1;
-            } else if matches!(character as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff) {
+            } else if matches!(character as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+            {
                 counts.han += 1;
             }
         }
@@ -1246,7 +1383,9 @@ fn script_chars(words: &[OcrWord]) -> ScriptCounts {
 }
 
 fn is_cjk_language(tag: &str) -> bool {
-    ["zh", "ja", "ko"].iter().any(|prefix| tag.starts_with(prefix))
+    ["zh", "ja", "ko"]
+        .iter()
+        .any(|prefix| tag.starts_with(prefix))
 }
 
 fn script_matches(tag: &str, counts: ScriptCounts) -> bool {

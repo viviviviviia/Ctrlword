@@ -26,3 +26,9 @@ dist-ssr
 *.local
 *.pem
 *.key
+
+# Reproducible bundled OCR build output (see ocr/README.md)
+/src-tauri/ocr/
+/ocr/.venv/
+/ocr/build/
+/ocr/*.spec

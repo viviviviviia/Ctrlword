@@ -95,6 +95,9 @@ export const lookupDictionary = createLookup({
         const query = {
             word: target.word,
             context: target.context,
+            surroundingContext: target.surroundingContext,
+            contextIncomplete: target.contextIncomplete,
+            formulas: target.formulas || [],
             from: 'auto',
             to: settings.targetLanguage,
             provider,

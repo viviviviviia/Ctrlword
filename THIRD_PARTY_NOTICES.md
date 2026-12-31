@@ -24,3 +24,18 @@ Packaged language resource SHA256:
 | chi_sim.traineddata.gz | 59388039851E4D1293D729C183FD8C1FA9BBBB959EED996E945024671E68C1D6 |
 
 Other dependencies retain their respective notices in their upstream packages.
+
+## Local OCR and word-boundary resources (0.2.0)
+
+- RapidOCR 3.10.0: https://github.com/RapidAI/RapidOCR (Apache-2.0).
+- ONNX Runtime 1.32.0: https://github.com/microsoft/onnxruntime (MIT).
+- PP-OCRv6 tiny detection and recognition ONNX models (Apache-2.0):
+  https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx and
+  https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx .
+  Official model cards and license are preserved in `ocr/licenses/PaddleOCR/`.
+  Packaged worker includes dependency licenses and `model-hashes.json`.
+- English word-boundary lexicon: https://github.com/words/an-array-of-english-words
+  (MIT), notice in `public/licenses/english-words-MIT.txt`. This lexicon helps
+  distinguish wrapped words; it does not restrict scientific query vocabulary.
+- PyInstaller 6.22.3 builds the bundled worker; its bootloader exception permits
+  redistribution of generated applications. Its license is included with the worker.

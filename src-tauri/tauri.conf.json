@@ -9,7 +9,7 @@
     },
     "package": {
         "productName": "Ctrlword",
-        "version": "0.1.20"
+        "version": "0.2.9"
     },
     "tauri": {
         "allowlist": {
@@ -72,7 +72,7 @@
             "longDescription": "A cross-platform text translation and ocr software",
             "shortDescription": "Pot App",
             "externalBin": [],
-            "resources": [],
+            "resources": ["ocr/ctrlword-ocr/**/*"],
             "icon": [
                 "icons/32x32.png",
                 "icons/128x128.png",

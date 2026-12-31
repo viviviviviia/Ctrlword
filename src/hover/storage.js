@@ -44,9 +44,7 @@ async function runDb(operation) {
 
 export async function getCached(query) {
     const key = dictionaryCacheKey(query);
-    const rows = await runDb((db) =>
-        db.select('SELECT result_json FROM chd_cache WHERE cache_key=$1', [key])
-    );
+    const rows = await runDb((db) => db.select('SELECT result_json FROM chd_cache WHERE cache_key=$1', [key]));
     if (!rows.length) return null;
     try {
         return { ...normalizeDictionary(JSON.parse(rows[0].result_json), query), cached: true };
@@ -68,6 +66,31 @@ export async function putCached(query, result) {
 
 export async function clearCache() {
     await runDb((db) => db.execute('DELETE FROM chd_cache'));
+}
+
+export async function recordQuery(result) {
+    // Keep recognized text/results, never automatically persist screen images.
+    const { sourceImage, ...data } = result;
+    await runDb((db) =>
+        db.execute('INSERT INTO chd_query_history(id,word,context,result_json,queried_at) VALUES($1,$2,$3,$4,$5)', [
+            crypto.randomUUID(),
+            result.word,
+            result.context || '',
+            JSON.stringify(data),
+            Date.now(),
+        ])
+    );
+}
+
+export async function listQueries(search = '') {
+    const pattern = '%' + search.replace(/[\\%_]/gu, '\\$&') + '%';
+    return runDb((db) =>
+        db.select(
+            `SELECT * FROM chd_query_history WHERE word LIKE $1 ESCAPE '\\' OR context LIKE $1 ESCAPE '\\'
+         ORDER BY queried_at DESC LIMIT 300`,
+            [pattern]
+        )
+    );
 }
 
 export async function saveWord(result) {
@@ -114,9 +137,7 @@ export async function deleteWord(id) {
 }
 
 export async function suspendWord(id, suspend) {
-    await runDb((db) =>
-        db.execute('UPDATE chd_vocabulary SET suspended=$1 WHERE id=$2', [Number(suspend), id])
-    );
+    await runDb((db) => db.execute('UPDATE chd_vocabulary SET suspended=$1 WHERE id=$2', [Number(suspend), id]));
 }
 
 export async function gradeWord(word, quality, practice = false, token = crypto.randomUUID()) {

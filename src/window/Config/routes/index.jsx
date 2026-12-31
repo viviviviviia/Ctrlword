@@ -11,8 +11,11 @@ import About from '../pages/About';
 import HoverSettings from '../pages/Hover';
 import Vocabulary from '../pages/Vocabulary';
 import Review from '../pages/Review';
+import QueryHistory from '../pages/QueryHistory';
 
 const routes = [
+    { path: '/settings', element: <HoverSettings /> },
+    { path: '/queries', element: <QueryHistory /> },
     { path: '/hover', element: <HoverSettings /> },
     { path: '/vocabulary', element: <Vocabulary /> },
     { path: '/review', element: <Review /> },
@@ -50,7 +53,7 @@ const routes = [
     },
     {
         path: '/',
-        element: <Navigate to='/hover' />,
+        element: <Navigate to='/vocabulary' />,
     },
 ];
 

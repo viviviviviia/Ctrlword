@@ -86,13 +86,16 @@ export default function App() {
                     } else {
                         setTheme('light');
                     }
-                    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+                    const media = window.matchMedia('(prefers-color-scheme: dark)');
+                    const change = (e) => {
                         if (e.matches) {
                             setTheme('dark');
                         } else {
                             setTheme('light');
                         }
-                    });
+                    };
+                    media.addEventListener('change', change);
+                    return () => media.removeEventListener('change', change);
                 } catch {
                     warn("Can't detect system theme.");
                 }

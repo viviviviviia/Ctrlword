@@ -8,6 +8,8 @@ import { HOVER_DEFAULTS, DEEPSEEK_DEFAULTS, validatedSettings, friendlyError } f
 import { providerList, lookupDictionary } from '../../../../hover/adapters';
 import { clearCache } from '../../../../hover/storage';
 
+import { moveSection } from '../../../../hover/presentation';
+
 const names = {
     deepseek: 'DeepSeek',
     deepl: 'DeepL',
@@ -110,7 +112,8 @@ export default function HoverSettings() {
             <div>
                 <h1 className='text-2xl font-semibold'>Ctrl 悬浮词典</h1>
                 <p className='text-sm text-default-500 mt-1'>
-                    鼠标指向单词或单词下沿，轻按一次触发键（默认左 Ctrl）即可取词。再次轻按、按 Esc 或移开鼠标关闭；按住并拖动仍可框选翻译。
+                    鼠标指向单词或单词下沿，轻按一次触发键（默认左 Ctrl）即可取词。再次轻按、按 Esc
+                    或移开鼠标关闭；按住并拖动仍可框选翻译。
                 </p>
             </div>
             <Card>
@@ -139,27 +142,96 @@ export default function HoverSettings() {
                         {number('offsetX', '水平偏移')}
                         {number('offsetY', '垂直偏移')}
                         {select('ocrEngine', 'OCR 引擎', [
-                            ['auto', 'Windows 优先，失败回退 Tesseract'],
+                            ['auto', '多语言 OCR 优先，系统 / Tesseract 备用'],
+                            ['rapid', '多语言 OCR（本地 PP-OCRv6）'],
                             ['system', '仅 Windows 系统 OCR'],
                             ['tesseract', '仅 Tesseract（本地）'],
                         ])}
                         {select('ocrLanguage', '识别语言', [
-                            ['auto', '系统自动 / 本地中英'],
+                            ['auto', '自动识别（中、英、日及拉丁字母语言）'],
                             ['en-US', '英语'],
                             ['zh-Hans-CN', '简体中文'],
+                            ['ja-JP', '日语'],
+                            ['fr-FR', '法语'],
+                            ['de-DE', '德语'],
+                            ['es-ES', '西班牙语'],
+                            ['ru-RU', '俄语（需 Windows 语言包）'],
+                            ['ko-KR', '韩语（需 Windows 语言包）'],
                         ])}
                     </div>
                     <Switch
                         isSelected={form.expandContext}
                         onValueChange={(value) => change('expandContext', value)}
                     >
-                        局部扩大截图，补全单词和上下文
+                        结合文章上下文释义
                     </Switch>
                     <p className='text-xs text-default-500'>
                         轻按模式不等待采样间隔，松开按键后继续查询。可把鼠标放在词下沿约 12 像素内；截图本身不含光标。
-                        补全上下文开启时合并为一次局部 OCR。空白或无效识别不会调用翻译。系统 OCR
-                        依赖已安装语言；英文文献建议选择“英语”，系统自动会沿用 Windows 用户语言。本地回退内置英语和简体中文资源。
+                        仅翻译屏幕可见的当前句子片段，不自动滚动或翻页。多语言引擎在启动时预热，离线运行。
+                        俄语、韩语等使用对应的 Windows OCR 语言包。专业词不受普通词典名单限制。
+                        公式保留原文对照；不可靠的内容不会交给翻译模型猜补。
                     </p>
+                </CardBody>
+            </Card>
+            <Card>
+                <CardBody className='gap-3'>
+                    <h2 className='font-semibold'>浮窗内容与顺序</h2>
+                    <p className='text-sm text-default-500'>
+                        勾选要展示的内容，用上移、下移调整顺序，保存后生效。隐藏语境只隐藏原文；启用文章释义时仍在后台参考它判断词义。服务未提供的词典内容不补造。
+                    </p>
+                    {form.presentation.map((section, index) => (
+                        <div
+                            key={section.id}
+                            className='flex items-center justify-between gap-3'
+                        >
+                            <Switch
+                                isSelected={section.visible}
+                                onValueChange={(visible) =>
+                                    change(
+                                        'presentation',
+                                        form.presentation.map((item) =>
+                                            item.id === section.id ? { ...item, visible } : item
+                                        )
+                                    )
+                                }
+                            >
+                                {section.label}
+                            </Switch>
+                            <div className='flex gap-2'>
+                                <Button
+                                    size='sm'
+                                    variant='flat'
+                                    aria-label={'上移' + section.label}
+                                    isDisabled={index === 0}
+                                    onPress={() => change('presentation', moveSection(form.presentation, index, -1))}
+                                >
+                                    上移
+                                </Button>
+                                <Button
+                                    size='sm'
+                                    variant='flat'
+                                    aria-label={'下移' + section.label}
+                                    isDisabled={index === form.presentation.length - 1}
+                                    onPress={() => change('presentation', moveSection(form.presentation, index, 1))}
+                                >
+                                    下移
+                                </Button>
+                            </div>
+                        </div>
+                    ))}
+                    <Button
+                        className='self-start'
+                        size='sm'
+                        variant='light'
+                        onPress={() =>
+                            change(
+                                'presentation',
+                                HOVER_DEFAULTS.presentation.map((item) => ({ ...item }))
+                            )
+                        }
+                    >
+                        恢复默认展示
+                    </Button>
                 </CardBody>
             </Card>
             <Card>

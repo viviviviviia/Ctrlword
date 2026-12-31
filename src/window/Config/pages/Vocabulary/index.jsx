@@ -73,7 +73,7 @@ export default function Vocabulary() {
             {!words.length && (
                 <Card>
                     <CardBody className='p-8 text-center text-default-500'>
-                        暂无匹配的词。按住触发键查词后，点击浮窗里的“生词本”即可收藏。
+                        暂无匹配的词。轻按左 Ctrl 查词后，点击浮窗里的“生词本”即可收藏。
                     </CardBody>
                 </Card>
             )}
@@ -85,8 +85,16 @@ export default function Vocabulary() {
                     /* Keep the word visible even if old data is damaged. */
                 }
                 return (
-                    <Card key={word.id}>
-                        <CardBody className='gap-3 p-4'>
+                    <details
+                        className='cw-word-row'
+                        key={word.id}
+                    >
+                        <summary>
+                            <strong>{word.word}</strong>
+                            <span>{result.senses?.[0]?.definition}</span>
+                            <small>{word.suspended ? '已暂停' : word.repetitions ? '复习中' : '新词'}</small>
+                        </summary>
+                        <div className='cw-word-detail flex flex-col gap-3'>
                             <div className='flex justify-between items-start gap-3'>
                                 <div>
                                     <h2 className='text-xl font-semibold'>{word.word}</h2>
@@ -109,6 +117,13 @@ export default function Vocabulary() {
                                     {sense.definition}
                                 </p>
                             ))}
+                            {result.sourceImage && (
+                                <img
+                                    src={result.sourceImage}
+                                    alt='收藏时的原文与公式'
+                                    className='max-w-full rounded-lg'
+                                />
+                            )}
                             {word.context && (
                                 <blockquote className='border-l-2 border-default-200 pl-3 text-sm text-default-500'>
                                     {word.context}
@@ -151,8 +166,8 @@ export default function Vocabulary() {
                                         : '尚未复习'}
                                 </span>
                             </div>
-                        </CardBody>
-                    </Card>
+                        </div>
+                    </details>
                 );
             })}
         </div>

@@ -7,7 +7,7 @@ export async function translate(text, from, to, options = {}) {
     if (serviceType === 'free') {
         return translate_by_free(text, from, to);
     } else if (serviceType === 'api') {
-        return translate_by_key(text, from, to, config.authKey, options.context);
+        return translate_by_key(text, from, to, config.authKey, options.context, options.dictionary);
     } else if (serviceType === 'deeplx') {
         return translate_by_deeplx(text, from, to, config.customUrl);
     } else {
@@ -84,13 +84,13 @@ async function translate_by_deeplx(text, from, to, url) {
     }
 }
 
-async function translate_by_key(text, from, to, key, context) {
+async function translate_by_key(text, from, to, key, context, dictionary = false) {
     const headers = {
         'Content-Type': 'application/json',
         Authorization: `DeepL-Auth-Key ${key}`,
     };
     let body = {
-        text: [text],
+        text: dictionary && context ? [text, context] : [text],
         target_lang: to,
     };
     if (from !== 'auto') {
@@ -114,6 +114,11 @@ async function translate_by_key(text, from, to, key, context) {
     if (res.ok) {
         const result = res.data;
         if ((result.translations, result.translations[0])) {
+            if (dictionary)
+                return {
+                    senses: [{ definition: result.translations[0].text.trim() }],
+                    contextTranslation: result.translations[1]?.text?.trim() || null,
+                };
             return result.translations[0].text.trim();
         } else {
             throw JSON.stringify(result);

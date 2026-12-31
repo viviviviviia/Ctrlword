@@ -59,7 +59,7 @@ test('cache keys preserve case and distinguish meaning, model, provider and prom
         { context: 'help us' },
         { provider: 'deepl' },
         { model: 'pro' },
-        { promptVersion: 2 },
+        { promptVersion: 99 },
         { to: 'ja' },
         { endpoint: 'https://example.invalid' },
     ]) {

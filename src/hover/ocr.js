@@ -1,7 +1,8 @@
 import Tesseract from 'tesseract.js';
 import { chooseTarget } from './core.js';
-import { createRecognizer } from './recognition.js';
+import { createRecognizer, createContextReader } from './recognition.js';
 import { invoke } from '@tauri-apps/api/tauri';
+import { attachEvidence } from './evidence.js';
 let workerPromise, workerLanguage;
 // Windows OCR occasionally never answers (a stuck engine call). Without a
 // deadline the whole lookup would stay pending forever and every later tap
@@ -14,7 +15,7 @@ function withDeadline(promise, ms, label) {
     return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 const CAPTURE_DEADLINE_MS = 8000;
-const TESSERACT_DEADLINE_MS = 20000;
+const TESSERACT_DEADLINE_MS = 4000;
 async function tesseractWords(frame, language) {
     const langs = language === 'en-US' ? 'eng' : language === 'zh-Hans-CN' ? 'chi_sim' : 'eng+chi_sim';
     if (workerPromise && workerLanguage !== langs) {
@@ -36,11 +37,17 @@ async function tesseractWords(frame, language) {
     let options = {};
     if (frame.recognitionRect) {
         const rect = frame.recognitionRect;
-        const left = Math.max(0, rect.x - 4), top = Math.max(0, rect.y - 4);
-        options = { rectangle: { left, top,
-            width: Math.min(frame.captureRect.width - left, rect.width + 8),
-            height: Math.min(frame.captureRect.height - top, rect.height + 8) },
-            tessedit_pageseg_mode: '6' };
+        const left = Math.max(0, rect.x - 4),
+            top = Math.max(0, rect.y - 4);
+        options = {
+            rectangle: {
+                left,
+                top,
+                width: Math.min(frame.captureRect.width - left, rect.width + 8),
+                height: Math.min(frame.captureRect.height - top, rect.height + 8),
+            },
+            tessedit_pageseg_mode: '6',
+        };
     }
     const { data } = await (await workerPromise).recognize(`data:image/png;base64,${frame.base64}`, options);
     return (data.lines || []).flatMap((line, index) =>
@@ -61,23 +68,26 @@ async function tesseractWords(frame, language) {
     );
 }
 export const recognizeTarget = createRecognizer({
-    capture: (id, context) =>
-        withDeadline(invoke('hover_capture', { id, context }), CAPTURE_DEADLINE_MS, '截图识别'),
+    capture: (id, context, extended = false, wordOnly = false) =>
+        withDeadline(invoke('hover_capture', { id, context, extended, wordOnly }), CAPTURE_DEADLINE_MS, '截图识别'),
     fallback: (frame, language) =>
-        withDeadline(tesseractWords(frame, language), TESSERACT_DEADLINE_MS, '补充识别'),
+        withDeadline(tesseractWords(frame, language), TESSERACT_DEADLINE_MS, '补充识别').catch((error) => {
+            const stale = workerPromise;
+            workerPromise = null;
+            void stale?.then((worker) => worker.terminate()).catch(() => {});
+            throw error;
+        }),
+    enrich: attachEvidence,
 });
 // Fast first opinion from the small crop under the cursor. The wide context
 // frame follows, but the popup no longer waits for it before showing the word.
 export async function recognizeQuick(id, signal) {
-    const frame = await withDeadline(
-        invoke('hover_capture', { id, context: false }),
-        CAPTURE_DEADLINE_MS,
-        '截图识别'
-    );
+    const frame = await withDeadline(invoke('hover_capture', { id, context: false }), CAPTURE_DEADLINE_MS, '截图识别');
     if (signal?.aborted) throw new Error('Cancelled');
     const target = chooseTarget(frame.words, frame.point, frame.captureRect);
     if (!target) return null;
-    const { rect } = target, boundary = frame.captureRect;
+    const { rect } = target,
+        boundary = frame.captureRect;
     // A word touching the crop border may be truncated; wait for the wide frame
     // rather than flashing half a term.
     if (rect.x <= boundary.x + 3 || rect.x + rect.width >= boundary.x + boundary.width - 3) return null;
@@ -89,3 +99,13 @@ export async function disposeOcr() {
         workerPromise = null;
     }
 }
+
+export const recognizeContext = createContextReader({
+    capture: (id) =>
+        withDeadline(
+            invoke('hover_capture', { id, context: true, extended: false, wordOnly: false, savedContext: true }),
+            CAPTURE_DEADLINE_MS,
+            '文章语境识别'
+        ),
+    enrich: attachEvidence,
+});

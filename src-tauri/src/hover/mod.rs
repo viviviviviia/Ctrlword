@@ -2,9 +2,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[cfg(windows)]
+mod article;
+#[cfg(windows)]
 mod gesture;
 #[cfg(windows)]
+mod memo;
+#[cfg(windows)]
 mod native;
+#[cfg(windows)]
+mod rapid;
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
 pub struct Point {
@@ -37,6 +43,8 @@ pub struct OcrWord {
     pub text: String,
     pub rect: Rect,
     pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +66,8 @@ pub struct Drag {
 }
 
 pub fn start(app: tauri::AppHandle) {
+    #[cfg(windows)]
+    rapid::warmup(app.clone());
     #[cfg(windows)]
     native::start(app);
     #[cfg(not(windows))]
@@ -89,14 +99,24 @@ pub fn hover_capture(
     app_handle: tauri::AppHandle,
     id: u64,
     context: bool,
+    extended: Option<bool>,
+    word_only: Option<bool>,
+    saved_context: Option<bool>,
 ) -> Result<CaptureResult, String> {
     #[cfg(windows)]
     {
-        native::capture(app_handle, id, context)
+        native::capture(
+            app_handle,
+            id,
+            context,
+            extended.unwrap_or(false),
+            word_only.unwrap_or(false),
+            saved_context.unwrap_or(false),
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = (app_handle, id, context);
+        let _ = (app_handle, id, context, extended, word_only, saved_context);
         Err("Hover OCR currently supports Windows".into())
     }
 }

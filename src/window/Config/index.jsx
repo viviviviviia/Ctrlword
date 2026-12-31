@@ -1,86 +1,76 @@
-import { useLocation, useRoutes } from 'react-router-dom';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
+import { useLocation, useNavigate, useRoutes } from 'react-router-dom';
 import { appWindow } from '@tauri-apps/api/window';
-import { Card, Divider } from '@nextui-org/react';
-import { useTranslation } from 'react-i18next';
-
 import WindowControl from '../../components/WindowControl';
+import CtrlwordIcon from '../../components/CtrlwordIcon';
 import SideBar from './components/SideBar';
 import { osType } from '../../utils/env';
-import { useConfig } from '../../hooks';
 import routes from './routes';
 import './style.css';
-
+const settingsPages = [
+    ['/settings', '取词与翻译'],
+    ['/service', '翻译服务'],
+    ['/general', '通用'],
+    ['/hotkey', '快捷键'],
+    ['/recognize', '截图识别'],
+    ['/translate', '翻译窗口'],
+    ['/backup', '备份'],
+    ['/about', '关于'],
+];
 export default function Config() {
-    const [transparent] = useConfig('transparent', true);
-    const { t } = useTranslation();
-    const location = useLocation();
-    const page = useRoutes(routes);
-
+    const { pathname } = useLocation(),
+        navigate = useNavigate(),
+        page = useRoutes(routes);
+    const primary = { '/vocabulary': '生词本', '/review': '复习', '/queries': '查询记录' };
+    const inSettings = !primary[pathname] && pathname !== '/history';
     useEffect(() => {
-        if (appWindow.label === 'config') {
-            appWindow.show();
-        }
+        if (appWindow.label === 'config') appWindow.show();
     }, []);
-
     return (
-        <>
-            <Card
-                shadow='none'
-                className={`${
-                    transparent ? 'bg-background/90' : 'bg-content1'
-                } float-left w-[230px] h-screen rounded-none ${
-                    osType === 'Linux' && 'rounded-l-[10px] border-1'
-                } border-r-1 border-default-100 select-none cursor-default`}
-            >
-                <div className='h-[35px] p-[5px]'>
-                    <div
-                        className='w-full h-full'
-                        data-tauri-drag-region='true'
-                    />
-                </div>
-                <div className='p-[5px]'>
-                    <div data-tauri-drag-region='true'>
-                        <img
-                            alt='pot logo'
-                            src='icon.png'
-                            className='h-[60px] w-[60px] m-auto mb-[8px]'
-                            draggable={false}
-                        />
+        <div className='cw-shell'>
+            <aside className='cw-sidebar'>
+                <div
+                    className='cw-drag-space'
+                    data-tauri-drag-region='true'
+                />
+                <div className='cw-brand'>
+                    <CtrlwordIcon size={37} />
+                    <div>
+                        <strong>Ctrlword</strong>
+                        <small>阅读 · 理解 · 记住</small>
                     </div>
-                    <p className='text-center text-sm font-semibold mb-[20px]'>Ctrlword</p>
                 </div>
                 <SideBar />
-            </Card>
-            <div
-                className={`bg-background ml-[230px] h-screen select-none cursor-default ${
-                    osType === 'Linux' && 'rounded-r-[10px] border-1 border-l-0 border-default-100'
-                }`}
-            >
-                <div
-                    data-tauri-drag-region='true'
-                    className='top-[5px] left-[235px] right-[5px] h-[30px] fixed'
-                />
-                <div className='h-[35px] flex justify-between'>
-                    <div className='flex'>
-                        <h2 className='m-auto ml-[10px]'>
-                            {{ '/hover': '悬浮词典', '/vocabulary': '生词本', '/review': '间隔复习' }[
-                                location.pathname
-                            ] || t(`config.${location.pathname.slice(1)}.title`)}
-                        </h2>
+            </aside>
+            <div className='cw-workspace'>
+                <div className='cw-titlebar'>
+                    <div data-tauri-drag-region='true'>
+                        {primary[pathname] || (pathname === '/history' ? '原翻译记录' : '设置')}
                     </div>
-
-                    <div className='flex'>{osType !== 'Darwin' && <WindowControl />}</div>
+                    {osType !== 'Darwin' && <WindowControl />}
                 </div>
-                <Divider />
-                <div
-                    className={`p-[10px] overflow-y-auto ${
-                        osType === 'Linux' ? 'h-[calc(100vh-38px)]' : 'h-[calc(100vh-36px)]'
-                    }`}
-                >
-                    {page}
-                </div>
+                {inSettings && (
+                    <nav
+                        className='cw-settings-nav'
+                        aria-label='设置分类'
+                    >
+                        {settingsPages.map(([path, label]) => (
+                            <button
+                                key={path}
+                                aria-current={
+                                    pathname === path || (path === '/settings' && pathname === '/hover')
+                                        ? 'page'
+                                        : undefined
+                                }
+                                onClick={() => navigate(path)}
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </nav>
+                )}
+                <main className='cw-page'>{page}</main>
             </div>
-        </>
+        </div>
     );
 }

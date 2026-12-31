@@ -38,7 +38,7 @@ module.exports = {
                             900: '#e7e7e7',
                         },
                         primary: {
-                            DEFAULT: '#49cee9',
+                            DEFAULT: '#eeeeef',
                             foreground: '#181818',
                         },
                     },
@@ -66,7 +66,7 @@ module.exports = {
                         },
                         primary: {
                             foreground: '#ffffff',
-                            DEFAULT: '#3578e5',
+                            DEFAULT: '#242529',
                         },
                     },
                 },

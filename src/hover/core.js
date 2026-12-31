@@ -2,9 +2,10 @@
 // Keep this module independent of Tauri so the important decisions are testable.
 import { readingContext } from './context.js';
 import { normalizeOcrText } from './ocr-text.js';
+import { knownWord } from './lexicon.js';
 export const DAY_MS = 86_400_000;
 export const DICTIONARY_SCHEMA = 1;
-export const PROMPT_VERSION = 1;
+export const PROMPT_VERSION = 6;
 
 export function cleanText(value) {
     return String(value ?? '')
@@ -24,6 +25,8 @@ export function cleanWord(value) {
     // Unicode letters/marks allow non-English words without treating all symbols as words.
     if (!/^[\p{L}\p{M}\p{N}.'\-‐‑]+$/u.test(word)) return null;
     if (word.includes('.') && !/^(?:\p{L}\.)+\p{L}$/u.test(word)) return null;
+    const reference = word.match(/^([A-Za-z]{4,})(\d{2,})$/u);
+    if (reference && knownWord(reference[1])) return null;
     return word;
 }
 
@@ -41,10 +44,7 @@ export function inside(rect, point, padding = 0) {
 }
 
 function distanceTo(entry, point) {
-    return Math.hypot(
-        point.x - entry.rect.x - entry.rect.width / 2,
-        point.y - entry.rect.y - entry.rect.height / 2
-    );
+    return Math.hypot(point.x - entry.rect.x - entry.rect.width / 2, point.y - entry.rect.y - entry.rect.height / 2);
 }
 
 // Symbols, brackets and subscripts are not words themselves, but they belong to
@@ -54,32 +54,61 @@ function nearest(words, point) {
     const halo = 8;
     return words
         .map((entry, index) => ({ ...entry, index, word: cleanWord(entry.text) }))
-        .filter((entry) => entry.word && (
-            point.x >= entry.rect.x - halo && point.x <= entry.rect.x + entry.rect.width + halo &&
-            point.y >= entry.rect.y - halo && point.y <= entry.rect.y + entry.rect.height + halo
-        ))
+        .filter(
+            (entry) =>
+                entry.word &&
+                (entry.confidence == null || entry.confidence >= 0.55) &&
+                point.x >= entry.rect.x - halo &&
+                point.x <= entry.rect.x + entry.rect.width + halo &&
+                point.y >= entry.rect.y - halo &&
+                point.y <= entry.rect.y + entry.rect.height + halo
+        )
         .sort((a, b) => distanceTo(a, point) - distanceTo(b, point))[0];
 }
 
-export function chooseTarget(words, point, origin = { x: 0, y: 0 }) {
+export function chooseTarget(words, point, origin = { x: 0, y: 0 }, options = {}) {
     const local = { x: point.x - origin.x, y: point.y - origin.y };
     const candidates = words
         .map((entry, index) => ({ ...entry, index, word: cleanWord(entry.text) }))
-        .filter((entry) => entry.word && (
-            inside(entry.rect, local, 3) || (
-                local.x >= entry.rect.x - 3 && local.x <= entry.rect.x + entry.rect.width + 3 &&
-                local.y > entry.rect.y + entry.rect.height && local.y <= entry.rect.y + entry.rect.height + 12
-            )
-        ));
+        .filter(
+            (entry) =>
+                entry.word &&
+                (entry.confidence == null || entry.confidence >= 0.55) &&
+                (inside(entry.rect, local, 3) ||
+                    (local.x >= entry.rect.x - 3 &&
+                        local.x <= entry.rect.x + entry.rect.width + 3 &&
+                        local.y > entry.rect.y + entry.rect.height &&
+                        local.y <= entry.rect.y + entry.rect.height + 12))
+        );
     // Prefer exact containment over the small whitespace allowance, then the nearest centre.
     candidates.sort((a, b) => {
+        // OCR line boxes include vertical padding. Near the lower word's top
+        // edge, honor the documented lookup halo below the upper word instead
+        // of jumping to the next line because its padded box overlaps the gap.
+        const centreDelta = a.rect.y + a.rect.height / 2 - b.rect.y - b.rect.height / 2;
+        if (Math.abs(centreDelta) > Math.min(a.rect.height, b.rect.height) * 0.65) {
+            const upper = centreDelta < 0 ? a : b,
+                lower = centreDelta < 0 ? b : a;
+            const belowUpper =
+                local.y >= upper.rect.y + upper.rect.height * 0.6 && local.y <= upper.rect.y + upper.rect.height + 12;
+            const atLowerTop = local.y <= lower.rect.y + Math.min(3.5, lower.rect.height * 0.15);
+            if (belowUpper && atLowerTop) return centreDelta < 0 ? -1 : 1;
+        }
         const exact = Number(inside(b.rect, local)) - Number(inside(a.rect, local));
         if (exact) return exact;
         return distanceTo(a, local) - distanceTo(b, local);
     });
     const selected = candidates[0] ?? nearest(words, local);
     if (!selected) return null;
-    const reading = readingContext(words, selected.index);
+    const contextWords =
+        options.clause && origin.width
+            ? words.map((entry) =>
+                  entry.rect.x <= 1 || entry.rect.x + entry.rect.width >= origin.width - 2
+                      ? { ...entry, text: '' }
+                      : entry
+              )
+            : words;
+    const reading = readingContext(contextWords, selected.index, options);
     // Do not translate a known line-end prefix without its continuation.
     if (/[-‐‑‒–—―\u00ad]$/u.test(reading.selectedText)) return null;
     const word = cleanWord(reading.selectedText);
@@ -88,25 +117,35 @@ export function chooseTarget(words, point, origin = { x: 0, y: 0 }) {
     return {
         word,
         context,
+        surroundingContext: cleanText(reading.surroundingContext),
         contextUncertain: Boolean(reading.contextUncertain),
         contextRect: reading.contextRect,
+        contextGaps: reading.contextGaps,
+        contextIncomplete: reading.contextIncomplete,
         rect: { ...selected.rect, x: selected.rect.x + origin.x, y: selected.rect.y + origin.y },
     };
 }
 
 export function dictionaryCacheKey(query) {
     let endpoint = '';
-    try { const url = new URL(query.endpoint); endpoint = `${url.protocol}//${url.host}${url.pathname}`; } catch { /* No endpoint for ordinary Pot services. */ }
+    try {
+        const url = new URL(query.endpoint);
+        endpoint = `${url.protocol}//${url.host}${url.pathname}`;
+    } catch {
+        /* No endpoint for ordinary Pot services. */
+    }
     return JSON.stringify([
         DICTIONARY_SCHEMA,
         query.promptVersion ?? PROMPT_VERSION,
         cleanText(query.word),
         cleanText(query.context),
+        cleanText(query.surroundingContext),
         query.from ?? 'auto',
         query.to,
         query.provider,
         query.model ?? '',
         endpoint,
+        (query.formulas ?? []).map(({ marker, original }) => [marker, original]),
     ]);
 }
 
@@ -178,10 +217,27 @@ export function normalizeDictionary(value, query) {
             .slice(0, 4)
             .map(cleanText),
         senses: senses.slice(0, 12),
+        otherSenses: (Array.isArray(source.otherSenses) ? source.otherSenses : [])
+            .filter((item) => item && typeof item.definition === 'string' && cleanText(item.definition))
+            .slice(0, 4)
+            .map((item) => ({
+                word: cleanText(item.word) || query.word,
+                definition: cleanText(item.definition),
+                partOfSpeech: cleanText(item.partOfSpeech) || null,
+                relation:
+                    item.relation === 'derived' &&
+                    cleanText(item.word) &&
+                    cleanText(item.word).toLowerCase() !== query.word.toLowerCase()
+                        ? 'derived'
+                        : 'same-word',
+            })),
         collocations: pairs(source.collocations, 'text', 'translation'),
         examples: pairs(source.examples, 'text', 'translation'),
         context: query.context,
+        surroundingContext: cleanText(query.surroundingContext),
         contextTranslation: cleanText(source.contextTranslation) || null,
+        contextIncomplete: Boolean(query.contextIncomplete),
+        formulas: (query.formulas || []).map(({ marker, original }) => ({ marker, original })),
         provider: query.provider,
         model: query.model || null,
         cached: false,

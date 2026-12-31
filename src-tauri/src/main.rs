@@ -71,6 +71,11 @@ fn main() {
                         description: "Ctrlword cache vocabulary and review",
                         sql: include_str!("../migrations/001_ctrlhoverdict.sql"),
                         kind: tauri_plugin_sql::MigrationKind::Up,
+                    }, tauri_plugin_sql::Migration {
+                        version: 2,
+                        description: "Ctrlword query history",
+                        sql: include_str!("../migrations/002_query_history.sql"),
+                        kind: tauri_plugin_sql::MigrationKind::Up,
                     }],
                 )
                 .build(),
